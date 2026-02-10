@@ -1,0 +1,47 @@
+{
+  "name": "folo-next",
+  "version": "1.0.0",
+  "description": "Edge-first RSS reader built on Cloudflare Workers",
+  "type": "module",
+  "scripts": {
+    "dev": "wrangler dev",
+    "dev:proxy": "node scripts/rss-proxy.mjs",
+    "dev:remote": "wrangler dev --remote",
+    "dev:frontend": "pnpm --filter frontend dev",
+    "build": "pnpm build:worker && pnpm build:frontend",
+    "build:worker": "wrangler deploy --dry-run",
+    "build:frontend": "pnpm --filter frontend build",
+    "cf:deploy": "wrangler deploy",
+    "cf:pages": "pnpm build:frontend && wrangler pages deploy --project-name=folo-next",
+    "cf:preview": "wrangler deploy --env preview",
+    "lint": "eslint src --ext .ts,.tsx",
+    "lint:fix": "eslint src --ext .ts,.tsx --fix",
+    "format": "prettier --write \"src/**/*.{ts,tsx,json}\"",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "db:migrate": "wrangler d1 execute folo-db --local --file=./migrations/001_initial_schema.sql",
+    "db:migrate:prod": "wrangler d1 execute folo-db --file=./migrations/001_initial_schema.sql"
+  },
+  "keywords": [
+    "rss",
+    "cloudflare",
+    "workers",
+    "hono"
+  ],
+  "author": "",
+  "license": "MIT",
+  "dependencies": {
+    "@cloudflare/workers-types": "^4.20260207.0",
+    "fast-xml-parser": "^5.3.5",
+    "hono": "^4.11.9",
+    "undici": "^7.21.0",
+    "zod": "^4.3.6"
+  },
+  "devDependencies": {
+    "@types/node": "^25.2.2",
+    "typescript": "^5.9.3",
+    "vitest": "^4.0.18",
+    "wrangler": "^4.63.0"
+  }
+}

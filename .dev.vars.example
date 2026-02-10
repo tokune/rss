@@ -1,0 +1,6 @@
+# Local development environment variables
+# Copy to .dev.vars and customize
+
+# RSS Proxy URL for local development (bypasses workerd fetch limitations)
+# Run: pnpm dev:proxy in another terminal
+RSS_PROXY_URL=http://localhost:3456
