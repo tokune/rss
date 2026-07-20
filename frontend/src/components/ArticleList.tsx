@@ -1,3 +1,4 @@
+import { useRef, useEffect } from 'react';
 import type { Article, ArticleFilter } from '@frontend/lib/api';
 
 interface ArticleListProps {
@@ -8,6 +9,10 @@ interface ArticleListProps {
   filter: ArticleFilter;
   onFilterChange: (filter: ArticleFilter) => void;
   onMarkAllAsRead?: () => void;
+  fetchNextPage?: () => void;
+  hasNextPage?: boolean;
+  isFetchingNextPage?: boolean;
+  feedId: number | null;
 }
 
 const FILTER_OPTIONS: { value: ArticleFilter; label: string }[] = [
@@ -24,7 +29,42 @@ export function ArticleList({
   filter,
   onFilterChange,
   onMarkAllAsRead,
+  fetchNextPage,
+  hasNextPage,
+  isFetchingNextPage,
+  feedId,
 }: ArticleListProps) {
+  const loadMoreRef = useRef<HTMLDivElement>(null);
+  const scrollContainerRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (scrollContainerRef.current) {
+      scrollContainerRef.current.scrollTop = 0;
+    }
+  }, [feedId, filter]);
+
+  useEffect(() => {
+    if (!fetchNextPage || !hasNextPage) return;
+
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries[0].isIntersecting && !isFetchingNextPage) {
+          fetchNextPage();
+        }
+      },
+      {
+        root: scrollContainerRef.current,
+        rootMargin: '100px'
+      }
+    );
+
+    if (loadMoreRef.current) {
+      observer.observe(loadMoreRef.current);
+    }
+
+    return () => observer.disconnect();
+  }, [fetchNextPage, hasNextPage, isFetchingNextPage]);
+
   const filterBar = (
     <div className="p-3 border-b border-zinc-800 flex items-center gap-2 bg-black/50 backdrop-blur-sm sticky top-0 z-10">
       <div className="flex gap-2 flex-1">
@@ -85,7 +125,10 @@ export function ArticleList({
   return (
     <div className="w-80 bg-black border-r border-zinc-800 flex flex-col">
       {filterBar}
-      <div className="flex-1 overflow-y-auto divide-y divide-zinc-800/50">
+      <div
+        ref={scrollContainerRef}
+        className="flex-1 overflow-y-auto divide-y divide-zinc-800/50"
+      >
         {articles.map((article) => (
           <button
             key={article.id}
@@ -111,6 +154,22 @@ export function ArticleList({
             </div>
           </button>
         ))}
+        {hasNextPage && (
+          <div
+            ref={loadMoreRef}
+            className="p-4 flex justify-center items-center text-zinc-500 text-xs"
+          >
+            {isFetchingNextPage ? (
+              <div className="flex gap-1">
+                <div className="w-1.5 h-1.5 bg-zinc-500 rounded-full animate-bounce" style={{ animationDelay: '0ms' }} />
+                <div className="w-1.5 h-1.5 bg-zinc-500 rounded-full animate-bounce" style={{ animationDelay: '150ms' }} />
+                <div className="w-1.5 h-1.5 bg-zinc-500 rounded-full animate-bounce" style={{ animationDelay: '300ms' }} />
+              </div>
+            ) : (
+              'Load more'
+            )}
+          </div>
+        )}
       </div>
     </div>
   );

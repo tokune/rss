@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { useFeeds, useUnreadCounts, groupFeedsByCategory } from '@frontend/hooks/useFeeds';
+import { useFeeds, useUnreadCounts, groupFeedsByCategory, useUnsubscribeFeed } from '@frontend/hooks/useFeeds';
 import type { Feed } from '@frontend/lib/api';
 
 interface SidebarProps {
@@ -10,8 +10,16 @@ interface SidebarProps {
 
 export function Sidebar({ selectedFeedId, onSelectFeed, onAddFeed }: SidebarProps) {
   const { data: feeds, isLoading } = useFeeds();
+  const { mutate: unsubscribe } = useUnsubscribeFeed();
   const { data: unreadCounts } = useUnreadCounts();
   const [expandedCategories, setExpandedCategories] = useState<Set<string>>(new Set());
+
+  const handleDelete = (e: React.MouseEvent, feedId: number) => {
+    e.stopPropagation();
+    if (confirm('Are you sure you want to delete this feed?')) {
+      unsubscribe(feedId);
+    }
+  };
 
   const toggleCategory = (category: string) => {
     setExpandedCategories((prev) => {
@@ -100,21 +108,30 @@ export function Sidebar({ selectedFeedId, onSelectFeed, onAddFeed }: SidebarProp
                   {(categoryFeeds as Feed[]).map((feed: Feed) => {
                     const feedUnread = getFeedUnreadCount(feed.id);
                     return (
-                      <button
+                      <div
                         key={feed.id}
                         onClick={() => onSelectFeed(feed.id)}
-                        className={`w-full text-left px-3 py-1.5 rounded-md text-xs transition-colors duration-200 border border-transparent flex items-center justify-between ${selectedFeedId === feed.id
+                        className={`w-full text-left px-3 py-1.5 rounded-md text-xs transition-colors duration-200 border border-transparent flex items-center justify-between group cursor-pointer ${selectedFeedId === feed.id
                             ? 'bg-zinc-900 text-yellow-400 border-zinc-800'
                             : 'text-zinc-400 hover:text-zinc-200 hover:bg-zinc-900'
                           }`}
                       >
                         <span className="truncate">{feed.title || feed.url}</span>
-                        {feedUnread > 0 && (
-                          <span className="ml-2 flex-shrink-0 min-w-[18px] text-center text-[10px] font-bold bg-blue-500/15 text-blue-400 px-1.5 py-0.5 rounded-full">
-                            {feedUnread}
-                          </span>
-                        )}
-                      </button>
+                        <div className="flex items-center gap-2">
+                          {feedUnread > 0 && (
+                            <span className="flex-shrink-0 min-w-[18px] text-center text-[10px] font-bold bg-blue-500/15 text-blue-400 px-1.5 py-0.5 rounded-full">
+                              {feedUnread}
+                            </span>
+                          )}
+                          <button
+                            onClick={(e) => handleDelete(e, feed.id)}
+                            className="opacity-0 group-hover:opacity-100 text-zinc-500 hover:text-red-500 transition-opacity p-0.5"
+                            title="Unsubscribe"
+                          >
+                            ×
+                          </button>
+                        </div>
+                      </div>
                     );
                   })}
                 </div>

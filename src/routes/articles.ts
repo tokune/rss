@@ -7,10 +7,25 @@ import {
   markAllArticlesAsRead,
   markAllGlobalArticlesAsRead,
   updateArticleAiSummary,
+  pruneOldArticles,
+  getArticleStats,
+  deleteReadArticlesOlderThan,
+  countReadArticlesOlderThan,
+  READ_ARTICLE_RETENTION_DAYS,
 } from '@/db/queries';
 import type { ArticleFilter } from '@/db/queries';
 import { generateSummary } from '@/services/ai';
 import type { Env } from '@/types';
+
+function errorMessage(error: unknown): string {
+  if (error instanceof Error) return error.message;
+  if (typeof error === 'string') return error;
+  try {
+    return JSON.stringify(error);
+  } catch {
+    return String(error);
+  }
+}
 
 const articles = new Hono<{ Bindings: Env }>();
 
@@ -25,8 +40,9 @@ function parseFilter(value: string | undefined): ArticleFilter {
 articles.get('/', async (c) => {
   try {
     const limit = Number(c.req.query('limit')) || 100;
+    const offset = Number(c.req.query('offset')) || 0;
     const filter = parseFilter(c.req.query('filter'));
-    const articleList = await getUnreadArticles(c.env.DB, limit, filter);
+    const articleList = await getUnreadArticles(c.env.DB, limit, filter, offset);
     return c.json({ articles: articleList });
   } catch (error) {
     console.error('Failed to fetch articles:', error);
@@ -44,7 +60,6 @@ articles.get('/feed/:feedId', async (c) => {
 
     const limit = Number(c.req.query('limit')) || 50;
     const offset = Number(c.req.query('offset')) || 0;
-    const filter = parseFilter(c.req.query('filter')) === 'unread' ? 'all' : parseFilter(c.req.query('filter'));
     // For feed view, default to 'all' instead of 'unread'
     const feedFilter = c.req.query('filter') ? parseFilter(c.req.query('filter')) : 'all';
 
@@ -53,6 +68,99 @@ articles.get('/feed/:feedId', async (c) => {
   } catch (error) {
     console.error('Failed to fetch articles:', error);
     return c.json({ error: 'Failed to fetch articles' }, 500);
+  }
+});
+
+// Static paths MUST be registered before /:id
+// GET /api/articles/stats - Article counts (debug / ops)
+articles.get('/stats', async (c) => {
+  try {
+    const stats = await getArticleStats(c.env.DB);
+    return c.json(stats);
+  } catch (error) {
+    console.error('Failed to fetch article stats:', error);
+    return c.json({ error: 'Failed to fetch stats', detail: errorMessage(error) }, 500);
+  }
+});
+
+// POST /api/articles/prune - Retention + emergency cleanup
+// Default: delete read articles older than 30 days (published_at).
+// body: {
+//   olderThanDays?: number (default 30),
+//   maxDelete?: number (default 5000, max 20000),
+//   mode?: 'retention' | 'emergency'  (default 'retention')
+//   // emergency-only:
+//   keepLatest?, readOnly?: boolean
+// }
+articles.post('/prune', async (c) => {
+  try {
+    const body = (await c.req.json().catch(() => ({}))) as {
+      olderThanDays?: number;
+      maxDelete?: number;
+      mode?: 'retention' | 'emergency';
+      keepLatest?: number;
+      readOnly?: boolean;
+    };
+
+    const maxDelete = Math.min(Number(body.maxDelete) || 5000, 20_000);
+    const mode = body.mode === 'emergency' ? 'emergency' : 'retention';
+
+    let deleted = 0;
+    if (mode === 'emergency') {
+      const keepLatest = Number(body.keepLatest) || 500;
+      const readOnly = body.readOnly !== false;
+      deleted = await pruneOldArticles(c.env.DB, keepLatest, maxDelete, readOnly);
+    } else {
+      const olderThanDays = Number(body.olderThanDays) || READ_ARTICLE_RETENTION_DAYS;
+      deleted = await deleteReadArticlesOlderThan(c.env.DB, olderThanDays, 500, maxDelete);
+    }
+
+    const stats = await getArticleStats(c.env.DB);
+    const eligible =
+      mode === 'retention'
+        ? await countReadArticlesOlderThan(
+            c.env.DB,
+            Number(body.olderThanDays) || READ_ARTICLE_RETENTION_DAYS
+          )
+        : undefined;
+
+    return c.json({
+      message: mode === 'retention' ? 'Pruned old read articles' : 'Emergency pruned articles',
+      mode,
+      deleted,
+      eligibleRemaining: eligible,
+      stats,
+    });
+  } catch (error) {
+    console.error('Failed to prune articles:', error);
+    return c.json({ error: 'Failed to prune articles', detail: errorMessage(error) }, 500);
+  }
+});
+
+// POST /api/articles/read-all - Mark all articles as read (global)
+articles.post('/read-all', async (c) => {
+  try {
+    const updated = await markAllGlobalArticlesAsRead(c.env.DB);
+    return c.json({ message: 'All articles marked as read', updated });
+  } catch (error) {
+    console.error('Failed to mark all articles as read:', error);
+    return c.json({ error: 'Failed to mark as read', detail: errorMessage(error) }, 500);
+  }
+});
+
+// POST /api/articles/feed/:feedId/read-all - Mark all articles in feed as read
+articles.post('/feed/:feedId/read-all', async (c) => {
+  try {
+    const feedId = Number(c.req.param('feedId'));
+    if (isNaN(feedId)) {
+      return c.json({ error: 'Invalid feed ID' }, 400);
+    }
+
+    const updated = await markAllArticlesAsRead(c.env.DB, feedId);
+    return c.json({ message: 'All articles marked as read', updated });
+  } catch (error) {
+    console.error('Failed to mark articles as read:', error);
+    return c.json({ error: 'Failed to mark as read', detail: errorMessage(error) }, 500);
   }
 });
 
@@ -88,34 +196,7 @@ articles.post('/:id/read', async (c) => {
     return c.json({ message: 'Marked as read' });
   } catch (error) {
     console.error('Failed to mark article as read:', error);
-    return c.json({ error: 'Failed to mark as read' }, 500);
-  }
-});
-
-// POST /api/articles/read-all - Mark all articles as read (global)
-articles.post('/read-all', async (c) => {
-  try {
-    await markAllGlobalArticlesAsRead(c.env.DB);
-    return c.json({ message: 'All articles marked as read' });
-  } catch (error) {
-    console.error('Failed to mark all articles as read:', error);
-    return c.json({ error: 'Failed to mark as read' }, 500);
-  }
-});
-
-// POST /api/articles/feed/:feedId/read-all - Mark all articles in feed as read
-articles.post('/feed/:feedId/read-all', async (c) => {
-  try {
-    const feedId = Number(c.req.param('feedId'));
-    if (isNaN(feedId)) {
-      return c.json({ error: 'Invalid feed ID' }, 400);
-    }
-
-    await markAllArticlesAsRead(c.env.DB, feedId);
-    return c.json({ message: 'All articles marked as read' });
-  } catch (error) {
-    console.error('Failed to mark articles as read:', error);
-    return c.json({ error: 'Failed to mark as read' }, 500);
+    return c.json({ error: 'Failed to mark as read', detail: errorMessage(error) }, 500);
   }
 });
 

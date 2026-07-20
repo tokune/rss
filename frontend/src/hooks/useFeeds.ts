@@ -1,24 +1,8 @@
-import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
+import { useQuery, useMutation, useQueryClient, useInfiniteQuery } from '@tanstack/react-query';
 import { feedsApi, articlesApi, type Feed, type ArticleFilter } from '@frontend/lib/api';
 
 interface FeedsResponse {
   feeds: Feed[];
-}
-
-interface ArticlesResponse {
-  articles: Article[];
-}
-
-interface Article {
-  id: number;
-  feed_id: number;
-  guid: string;
-  title: string | null;
-  link: string | null;
-  summary: string | null;
-  content_html: string | null;
-  published_at: string | null;
-  is_read: boolean;
 }
 
 interface RefreshResponse {
@@ -77,19 +61,35 @@ export function useUnsubscribeFeed() {
 }
 
 // Articles hooks
-export function useArticles(limit = 100, filter: ArticleFilter = 'unread') {
-  return useQuery({
+export function useArticles(limit = 50, filter: ArticleFilter = 'unread') {
+  return useInfiniteQuery({
     queryKey: ['articles', filter, limit],
-    queryFn: () => articlesApi.getAll(limit, filter),
-    select: (data: ArticlesResponse) => data.articles,
+    queryFn: ({ pageParam }) => articlesApi.getAll(limit, pageParam as number, filter),
+    initialPageParam: 0,
+    getNextPageParam: (lastPage, allPages) => {
+      return lastPage.articles.length === limit ? allPages.length * limit : undefined;
+    },
+    select: (data) => ({
+      pages: data.pages,
+      pageParams: data.pageParams,
+      articles: data.pages.flatMap((page) => page.articles),
+    }),
   });
 }
 
 export function useArticlesByFeed(feedId: number, limit = 50, filter: ArticleFilter = 'all') {
-  return useQuery({
+  return useInfiniteQuery({
     queryKey: ['articles', 'feed', feedId, limit, filter],
-    queryFn: () => articlesApi.getByFeed(feedId, limit, 0, filter),
-    select: (data: ArticlesResponse) => data.articles,
+    queryFn: ({ pageParam }) => articlesApi.getByFeed(feedId, limit, pageParam as number, filter),
+    initialPageParam: 0,
+    getNextPageParam: (lastPage, allPages) => {
+      return lastPage.articles.length === limit ? allPages.length * limit : undefined;
+    },
+    select: (data) => ({
+      pages: data.pages,
+      pageParams: data.pageParams,
+      articles: data.pages.flatMap((page) => page.articles),
+    }),
     enabled: feedId > 0,
   });
 }

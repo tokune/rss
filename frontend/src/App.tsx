@@ -34,14 +34,32 @@ function MainApp() {
   const [filter, setFilter] = useState<ArticleFilter>('unread');
 
   const { data: feeds } = useFeeds();
-  const allArticles = useArticles(100, filter);
-  const feedArticles = useArticlesByFeed(selectedFeedId || 0, 50, filter);
+
+  const {
+    data: allArticlesData,
+    isLoading: isAllArticlesLoading,
+    fetchNextPage: fetchNextAllArticles,
+    hasNextPage: hasNextAllArticles,
+    isFetchingNextPage: isFetchingNextAllArticles
+  } = useArticles(50, filter);
+
+  const {
+    data: feedArticlesData,
+    isLoading: isFeedArticlesLoading,
+    fetchNextPage: fetchNextFeedArticles,
+    hasNextPage: hasNextFeedArticles,
+    isFetchingNextPage: isFetchingNextFeedArticles
+  } = useArticlesByFeed(selectedFeedId || 0, 50, filter);
+
+  const articles = selectedFeedId ? feedArticlesData?.articles : allArticlesData?.articles;
+  const isLoading = selectedFeedId ? isFeedArticlesLoading : isAllArticlesLoading;
+  const fetchNextPage = selectedFeedId ? fetchNextFeedArticles : fetchNextAllArticles;
+  const hasNextPage = selectedFeedId ? hasNextFeedArticles : hasNextAllArticles;
+  const isFetchingNextPage = selectedFeedId ? isFetchingNextFeedArticles : isFetchingNextAllArticles;
+  
   const refreshFeed = useRefreshFeed();
   const markAsRead = useMarkAsRead();
   const markAllAsRead = useMarkAllAsRead();
-
-  const articles = selectedFeedId ? feedArticles.data : allArticles.data;
-  const isLoading = selectedFeedId ? feedArticles.isLoading : allArticles.isLoading;
 
   // Get current article index
   const currentArticleIndex = useMemo(() => {
@@ -189,6 +207,10 @@ function MainApp() {
         filter={filter}
         onFilterChange={setFilter}
         onMarkAllAsRead={handleMarkAllRead}
+        fetchNextPage={fetchNextPage}
+        hasNextPage={hasNextPage}
+        isFetchingNextPage={isFetchingNextPage}
+        feedId={selectedFeedId}
       />
 
       <ArticleDetail articleId={selectedArticleId} />

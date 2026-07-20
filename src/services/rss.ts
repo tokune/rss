@@ -11,16 +11,18 @@ const parser = new XMLParser({
 
 // In local dev, use proxy to bypass workerd fetch limitations
 // Set RSS_PROXY_URL=http://localhost:3456 and run: node scripts/rss-proxy.mjs
-const RSS_PROXY_URL = typeof process !== 'undefined' 
-  ? (process.env?.RSS_PROXY_URL || '') 
+const RSS_PROXY_URL = typeof process !== 'undefined'
+  ? (process.env?.RSS_PROXY_URL || '')
   : '';
 
-async function doFetch(url: string): Promise<Response> {
+const MAX_RESPONSE_BYTES = 2 * 1024 * 1024; // 2MB
+
+async function doFetch(url: string, timeoutMs = 10000): Promise<Response> {
   const controller = new AbortController();
-  const timeoutId = setTimeout(() => controller.abort(), 30000);
+  const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
 
   // Use proxy in local development if available
-  const fetchUrl = RSS_PROXY_URL 
+  const fetchUrl = RSS_PROXY_URL
     ? `${RSS_PROXY_URL}/?url=${encodeURIComponent(url)}`
     : url;
 
@@ -43,35 +45,74 @@ async function doFetch(url: string): Promise<Response> {
   }
 }
 
-export async function fetchRssFeed(url: string): Promise<string> {
+/**
+ * Read response body with a size limit to prevent oversized feeds from consuming resources.
+ */
+async function readResponseText(response: Response, maxBytes = MAX_RESPONSE_BYTES): Promise<string> {
+  // If no body, return empty
+  if (!response.body) {
+    return response.text();
+  }
+
+  const reader = response.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let totalBytes = 0;
+
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+
+      totalBytes += value.byteLength;
+      if (totalBytes > maxBytes) {
+        chunks.push(value.slice(0, value.byteLength - (totalBytes - maxBytes)));
+        console.warn(`[RSS] Response truncated at ${maxBytes} bytes`);
+        break;
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+
+  const decoder = new TextDecoder();
+  return chunks.map((c) => decoder.decode(c, { stream: true })).join('') + decoder.decode();
+}
+
+export interface FetchOptions {
+  /** Skip HTTPS→HTTP fallback to save subrequests (used in cron) */
+  skipHttpFallback?: boolean;
+}
+
+export async function fetchRssFeed(url: string, options: FetchOptions = {}): Promise<string> {
   let lastError: Error | null = null;
-  
+
   // Try original URL first
   try {
     const response = await doFetch(url);
-    
+
     // HTTP 526 = Invalid SSL Certificate (Cloudflare specific)
-    // Try HTTP fallback for HTTPS URLs with SSL issues
+    // Always try HTTP fallback for 526 — this is a known recoverable issue
     if (response.status === 526 && url.startsWith('https://')) {
       console.warn(`[RSS] SSL error for ${url}, trying HTTP fallback...`);
       const httpUrl = url.replace('https://', 'http://');
       const httpResponse = await doFetch(httpUrl);
-      
+
       if (httpResponse.ok) {
-        const text = await httpResponse.text();
+        const text = await readResponseText(httpResponse);
         if (text && text.trim().length > 0) {
           console.log(`[RSS] HTTP fallback successful for ${url}`);
           return text;
         }
       }
     }
-    
+
     if (!response.ok) {
       throw new Error(`HTTP ${response.status}: ${response.statusText}`);
     }
 
-    const text = await response.text();
-    
+    const text = await readResponseText(response);
+
     if (!text || text.trim().length === 0) {
       throw new Error('Empty response from feed URL');
     }
@@ -79,16 +120,16 @@ export async function fetchRssFeed(url: string): Promise<string> {
     return text;
   } catch (error) {
     lastError = error instanceof Error ? error : new Error('Unknown error');
-    
-    // If HTTPS failed, try HTTP as fallback
-    if (url.startsWith('https://')) {
+
+    // If HTTPS failed, try HTTP as fallback (unless skipped)
+    if (!options.skipHttpFallback && url.startsWith('https://')) {
       try {
         console.warn(`[RSS] HTTPS failed for ${url}, trying HTTP...`);
         const httpUrl = url.replace('https://', 'http://');
         const response = await doFetch(httpUrl);
-        
+
         if (response.ok) {
-          const text = await response.text();
+          const text = await readResponseText(response);
           if (text && text.trim().length > 0) {
             console.log(`[RSS] HTTP fallback successful for ${url}`);
             return text;
@@ -98,7 +139,7 @@ export async function fetchRssFeed(url: string): Promise<string> {
         // HTTP fallback also failed, throw original error
       }
     }
-    
+
     console.error(`[RSS] Failed to fetch ${url}:`, lastError.message);
     throw new Error(`Failed to fetch RSS feed: ${lastError.message}`);
   }
@@ -193,11 +234,11 @@ function extractText(value: unknown): string {
 function extractAtomLink(link: unknown): string {
   if (!link) return '';
   if (typeof link === 'string') return link;
-  
+
   const links = normalizeArray(link);
   const alternateLink = links.find(
     (l) => l['@_rel'] === 'alternate' || !l['@_rel']
   );
-  
+
   return String(alternateLink?.['@_href'] || links[0]?.['@_href'] || '');
 }

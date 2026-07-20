@@ -45,14 +45,14 @@ async function clearLockout(kv: KVNamespace, ip: string): Promise<void> {
 }
 
 function getClientIP(c: Context): string {
-  return c.req.header('CF-Connecting-IP') || 
-         c.req.header('X-Forwarded-For')?.split(',')[0]?.trim() || 
-         'unknown';
+  return c.req.header('CF-Connecting-IP') ||
+    c.req.header('X-Forwarded-For')?.split(',')[0]?.trim() ||
+    'unknown';
 }
 
 export async function verifyPassword(
-  kv: KVNamespace, 
-  password: string, 
+  kv: KVNamespace,
+  password: string,
   storedHash: string,
   salt: string
 ): Promise<boolean> {
@@ -68,58 +68,58 @@ export async function login(
 ): Promise<{ success: boolean; error?: string; token?: string }> {
   const ip = getClientIP(c);
   const kv = c.env.KV;
-  
+
   // Check if locked out
   const lockoutInfo = await getLockoutInfo(kv, ip);
   if (lockoutInfo.lockedUntil && Date.now() < lockoutInfo.lockedUntil) {
     const remainingMinutes = Math.ceil((lockoutInfo.lockedUntil - Date.now()) / 60000);
-    return { 
-      success: false, 
-      error: `Too many failed attempts. Try again in ${remainingMinutes} minutes.` 
+    return {
+      success: false,
+      error: `Too many failed attempts. Try again in ${remainingMinutes} minutes.`
     };
   }
-  
+
   // Verify password
   const passwordHash = await hashPassword(configuredPassword, salt);
   const inputHash = await hashPassword(password, salt);
-  
+
   if (inputHash !== passwordHash) {
     // Increment failed attempts
     const newAttempts = lockoutInfo.attempts + 1;
-    
+
     if (newAttempts >= MAX_FAILED_ATTEMPTS) {
       await setLockoutInfo(kv, ip, {
         attempts: newAttempts,
         lockedUntil: Date.now() + (LOCKOUT_DURATION * 1000),
       });
-      return { 
-        success: false, 
-        error: `Too many failed attempts. Locked for 1 hour.` 
+      return {
+        success: false,
+        error: `Too many failed attempts. Locked for 1 hour.`
       };
     }
-    
+
     await setLockoutInfo(kv, ip, {
       attempts: newAttempts,
       lockedUntil: null,
     });
-    
-    return { 
-      success: false, 
-      error: `Invalid password. ${MAX_FAILED_ATTEMPTS - newAttempts} attempts remaining.` 
+
+    return {
+      success: false,
+      error: `Invalid password. ${MAX_FAILED_ATTEMPTS - newAttempts} attempts remaining.`
     };
   }
-  
+
   // Success - clear lockout and generate token
   await clearLockout(kv, ip);
-  
+
   const token = await generateToken();
-  await kv.put(`auth:${token}`, JSON.stringify({ 
+  await kv.put(`auth:${token}`, JSON.stringify({
     createdAt: Date.now(),
     ip,
   }), {
     expirationTtl: AUTH_TOKEN_TTL,
   });
-  
+
   return { success: true, token };
 }
 
@@ -142,12 +142,22 @@ export function authMiddleware(configuredPassword: string) {
     if (path === '/api/auth/login' || path === '/api/auth/status' || path === '/') {
       return next();
     }
-    
+
     // If no password configured, skip auth
     if (!configuredPassword) {
       return next();
     }
-    
+
+    // Allow cron self-invocation via X-Cron-Secret header
+    const cronSecret = c.req.header('X-Cron-Secret');
+    if (cronSecret) {
+      if (cronSecret === configuredPassword) {
+        return next();
+      } else {
+        console.warn('Auth failed: X-Cron-Secret header present but does not match configured password');
+      }
+    }
+
     // Check for auth token in cookie or header
     const cookieHeader = c.req.header('Cookie') || '';
     const cookies = Object.fromEntries(
@@ -156,13 +166,13 @@ export function authMiddleware(configuredPassword: string) {
         return [key, val.join('=')];
       })
     );
-    
+
     const token = cookies[AUTH_COOKIE_NAME] || c.req.header('Authorization')?.replace('Bearer ', '');
-    
+
     if (!token || !(await validateToken(c.env.KV, token))) {
       return c.json({ error: 'Unauthorized', requiresAuth: true }, 401);
     }
-    
+
     return next();
   };
 }

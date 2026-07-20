@@ -27,6 +27,8 @@ export interface Env {
   // Auth configuration (set via wrangler secrets)
   AUTH_PASSWORD?: string;
   AUTH_SALT?: string;
+  // Worker's own public URL for self-invocation in cron
+  WORKER_URL?: string;
 }
 
 export interface FeedItem {

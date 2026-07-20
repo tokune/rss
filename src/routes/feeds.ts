@@ -8,12 +8,23 @@ import {
   deleteFeed,
   updateFeedLastFetched,
   getUnreadCountsByFeed,
+  batchCreateArticles,
 } from '@/db/queries';
 import { fetchRssFeed, parseRssFeed } from '@/services/rss';
 import { createArticle } from '@/db/queries';
 import type { Env } from '@/types';
 
 const feeds = new Hono<{ Bindings: Env }>();
+
+function errorMessage(error: unknown): string {
+  if (error instanceof Error) return error.message;
+  if (typeof error === 'string') return error;
+  try {
+    return JSON.stringify(error);
+  } catch {
+    return String(error);
+  }
+}
 
 // Validation schemas
 const subscribeSchema = z.object({
@@ -116,31 +127,46 @@ feeds.post('/subscribe', async (c) => {
     }, 201);
   } catch (error) {
     console.error('Failed to subscribe:', error);
-    return c.json({ error: 'Failed to subscribe to feed' }, 500);
+    return c.json({ error: 'Failed to subscribe to feed', detail: errorMessage(error) }, 500);
   }
 });
 
 // POST /api/feeds/:id/refresh - Refresh a specific feed
 feeds.post('/:id/refresh', async (c) => {
+  const start = Date.now();
   try {
     const id = Number(c.req.param('id'));
+    console.log(`[Refresh] Starting refresh for feed ${id} at ${start}`);
+    
     if (isNaN(id)) {
+      console.log(`[Refresh] Invalid feed ID for ${id}`);
       return c.json({ error: 'Invalid feed ID' }, 400);
     }
 
     const feed = await getFeedById(c.env.DB, id);
     if (!feed) {
+      console.log(`[Refresh] Feed not found: ${id}`);
       return c.json({ error: 'Feed not found' }, 404);
     }
+    console.log(`[Refresh] Found feed: ${feed.url}`);
 
     // Fetch and parse the feed
+    console.log(`[Refresh] Fetching RSS...`);
     const xml = await fetchRssFeed(feed.url);
+    console.log(`[Refresh] RSS fetched, length: ${xml.length}`);
+    
+    console.log(`[Refresh] Parsing RSS...`);
     const parsed = parseRssFeed(xml);
+    console.log(`[Refresh] RSS parsed, items: ${parsed.items.length}`);
 
-    // Import new articles
-    let importedCount = 0;
-    for (const item of parsed.items) {
-      const article = await createArticle(c.env.DB, {
+    // Limit to most recent 30 articles
+    const recentItems = parsed.items.slice(0, 30);
+
+    // Batch insert all articles at once
+    console.log(`[Refresh] Batch inserting articles...`);
+    const importedCount = await batchCreateArticles(
+      c.env.DB,
+      recentItems.map((item) => ({
         feed_id: feed.id,
         guid: item.guid,
         title: item.title,
@@ -148,9 +174,9 @@ feeds.post('/:id/refresh', async (c) => {
         summary: item.summary,
         content_html: item.content,
         published_at: item.pubDate ? new Date(item.pubDate).toISOString() : undefined,
-      });
-      if (article) importedCount++;
-    }
+      }))
+    );
+    console.log(`[Refresh] Refresh complete. New articles: ${importedCount}. Duration: ${Date.now() - start}ms`);
 
     await updateFeedLastFetched(c.env.DB, id);
 
@@ -159,8 +185,8 @@ feeds.post('/:id/refresh', async (c) => {
       new_articles: importedCount,
     });
   } catch (error) {
-    console.error('Failed to refresh feed:', error);
-    return c.json({ error: 'Failed to refresh feed' }, 500);
+    console.error(`[Refresh] Failed to refresh feed ${c.req.param('id')}:`, error);
+    return c.json({ error: 'Failed to refresh feed', detail: errorMessage(error) }, 500);
   }
 });
 
@@ -182,7 +208,7 @@ feeds.delete('/:id', async (c) => {
     return c.json({ message: 'Unsubscribed successfully' });
   } catch (error) {
     console.error('Failed to delete feed:', error);
-    return c.json({ error: 'Failed to unsubscribe' }, 500);
+    return c.json({ error: 'Failed to unsubscribe', detail: errorMessage(error) }, 500);
   }
 });
 

@@ -1,66 +1,128 @@
-import { getAllFeeds, updateFeedLastFetched, createArticle } from '@/db/queries';
-import { fetchRssFeed, parseRssFeed } from '@/services/rss';
+import {
+  getStaleFeeds,
+  deleteReadArticlesOlderThan,
+  READ_ARTICLE_RETENTION_DAYS,
+} from '@/db/queries';
 import type { Env } from '@/types';
 
-export async function handleScheduled(env: Env): Promise<void> {
-  console.log('Cron job started: Fetching RSS feeds...');
+const REFRESH_TIMEOUT_MS = 30_000; // 30s per feed
+/** Max rows to prune on the daily retention cron. */
+const PRUNE_MAX_PER_DAY = 50_000;
+/** Cron expression for daily retention (must match wrangler.toml). */
+const DAILY_PRUNE_CRON = '0 3 * * *';
+
+/**
+ * Cron dispatcher.
+ * - daily 03:00 UTC: prune read articles older than retention window
+ * - every 10 minutes: refresh stale feeds via self-fetch subrequests
+ */
+export async function handleScheduled(env: Env, cron = ''): Promise<void> {
+  if (cron === DAILY_PRUNE_CRON) {
+    await runRetentionPrune(env);
+    return;
+  }
+
+  await runFeedRefresh(env);
+}
+
+async function runRetentionPrune(env: Env): Promise<void> {
+  console.log(
+    `Daily retention prune started (read + older than ${READ_ARTICLE_RETENTION_DAYS} days)...`
+  );
 
   try {
-    const feeds = await getAllFeeds(env.DB);
-    console.log(`Found ${feeds.length} feeds to refresh`);
+    const deleted = await deleteReadArticlesOlderThan(
+      env.DB,
+      READ_ARTICLE_RETENTION_DAYS,
+      500,
+      PRUNE_MAX_PER_DAY
+    );
+    console.log(`Daily retention prune completed: deleted ${deleted} articles`);
+  } catch (error) {
+    console.error('Daily retention prune failed:', error);
+    throw error;
+  }
+}
 
-    // Process feeds in parallel with concurrency limit
-    const BATCH_SIZE = 5;
-    const results: { feedId: number; success: boolean; newArticles: number }[] = [];
+/**
+ * Lightweight feed refresh — does NOT parse XML itself.
+ * Dispatches feed refresh via fetch() subrequests to the Worker's own public URL.
+ * Each subrequest creates an independent Worker invocation with its own CPU budget.
+ */
+async function runFeedRefresh(env: Env): Promise<void> {
+  console.log('Feed refresh cron started...');
 
-    for (let i = 0; i < feeds.length; i += BATCH_SIZE) {
-      const batch = feeds.slice(i, i + BATCH_SIZE);
+  const workerUrl = env.WORKER_URL;
+  if (!workerUrl) {
+    console.error('WORKER_URL not configured — cannot dispatch refresh subrequests');
+    return;
+  }
 
-      const batchResults = await Promise.allSettled(
-        batch.map(async (feed) => {
-          try {
-            const xml = await fetchRssFeed(feed.url);
-            const parsed = parseRssFeed(xml);
+  try {
+    const feeds = await getStaleFeeds(env.DB, 10);
+    console.log(`Found ${feeds.length} stale feeds to refresh`);
 
-            let newArticles = 0;
-            for (const item of parsed.items) {
-              const article = await createArticle(env.DB, {
-                feed_id: feed.id,
-                guid: item.guid,
-                title: item.title,
-                link: item.link,
-                summary: item.summary,
-                content_html: item.content,
-                published_at: item.pubDate ? new Date(item.pubDate).toISOString() : undefined,
-              });
-              if (article) newArticles++;
-            }
+    if (feeds.length === 0) {
+      console.log('Feed refresh cron completed: No feeds need refreshing');
+      return;
+    }
 
-            await updateFeedLastFetched(env.DB, feed.id);
+    // Build auth header to bypass auth middleware
+    const headers: Record<string, string> = {
+      'Content-Type': 'application/json',
+    };
+    if (env.AUTH_PASSWORD) {
+      headers['X-Cron-Secret'] = env.AUTH_PASSWORD;
+    }
 
-            return { feedId: feed.id, success: true, newArticles };
-          } catch (error) {
-            console.error(`Failed to fetch feed ${feed.id} (${feed.url}):`, error);
-            return { feedId: feed.id, success: false, newArticles: 0 };
+    // Dispatch all refresh requests concurrently via fetch() subrequests.
+    // Each fetch() creates a NEW Worker invocation with independent CPU budget.
+    const results = await Promise.allSettled(
+      feeds.map(async (feed) => {
+        const url = `${workerUrl}/api/feeds/${feed.id}/refresh`;
+        console.log(`Dispatching subrequest: POST ${url}`);
+
+        const controller = new AbortController();
+        const timeoutId = setTimeout(() => controller.abort(), REFRESH_TIMEOUT_MS);
+
+        try {
+          const response = await fetch(url, {
+            method: 'POST',
+            headers,
+            signal: controller.signal,
+          });
+
+          if (response.ok) {
+            const data = (await response.json()) as { new_articles: number };
+            return { feedId: feed.id, newArticles: data.new_articles || 0 };
+          } else {
+            const errorText = await response.text();
+            console.error(`Refresh feed ${feed.id} returned ${response.status}: ${errorText}`);
+            return { feedId: feed.id, newArticles: 0, error: response.status };
           }
-        })
-      );
-
-      for (const result of batchResults) {
-        if (result.status === 'fulfilled') {
-          results.push(result.value);
+        } finally {
+          clearTimeout(timeoutId);
         }
+      })
+    );
+
+    // Summarize results
+    let successful = 0;
+    let totalNewArticles = 0;
+    for (const result of results) {
+      if (result.status === 'fulfilled' && !result.value.error) {
+        successful++;
+        totalNewArticles += result.value.newArticles;
+      } else if (result.status === 'rejected') {
+        console.error('Feed refresh rejected:', result.reason);
       }
     }
 
-    const successful = results.filter((r) => r.success).length;
-    const totalNewArticles = results.reduce((sum, r) => sum + r.newArticles, 0);
-
     console.log(
-      `Cron job completed: ${successful}/${feeds.length} feeds refreshed, ${totalNewArticles} new articles`
+      `Feed refresh cron completed: ${successful}/${feeds.length} feeds refreshed, ${totalNewArticles} new articles`
     );
   } catch (error) {
-    console.error('Cron job failed:', error);
+    console.error('Feed refresh cron failed:', error);
     throw error;
   }
 }

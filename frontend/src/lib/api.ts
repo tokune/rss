@@ -1,6 +1,6 @@
 // Use relative path in dev (proxied by Vite), absolute URL in production
 const API_BASE = import.meta.env.PROD
-  ? 'https://folo-next.tokune.workers.dev/api'
+  ? 'https://rss-api.os.io/api'
   : '/api';
 
 export interface Feed {
@@ -109,8 +109,8 @@ export const feedsApi = {
 
 // Articles API
 export const articlesApi = {
-  getAll: (limit = 100, filter: ArticleFilter = 'unread') =>
-    fetchJson<{ articles: Article[] }>(`${API_BASE}/articles?limit=${limit}&filter=${filter}`),
+  getAll: (limit = 100, offset = 0, filter: ArticleFilter = 'unread') =>
+    fetchJson<{ articles: Article[] }>(`${API_BASE}/articles?limit=${limit}&offset=${offset}&filter=${filter}`),
 
   getByFeed: (feedId: number, limit = 50, offset = 0, filter: ArticleFilter = 'all') =>
     fetchJson<{ articles: Article[] }>(
